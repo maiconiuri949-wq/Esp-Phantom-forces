@@ -1,0 +1,227 @@
+local ESP = {}
+local RunService = game:GetService("RunService")
+local Camera = workspace.CurrentCamera
+
+function ESP:Init(Settings, State, Utilities)
+    self.Settings = Settings
+    self.State = State
+    self.Utilities = Utilities
+end
+
+function ESP:initializeESP()
+    local cache = self.State.Storage.ESPCache
+    for i = 1, #cache do
+        self.Utilities:uncacheObject(cache[i])
+    end
+    self.State.PlayersToDraw = {}
+    self.State.CachedProperties = {}
+end
+
+function ESP:cleanupStalePlayers()
+    local cache = self.State.Storage.ESPCache
+    for i = #cache, 1, -1 do
+        local p = cache[i]
+        if not self.Utilities:isValidPlayer(p) then
+            self.Utilities:uncacheObject(p)
+            self.State.CachedProperties[p] = nil
+            table.remove(cache, i)
+        end
+    end
+end
+
+function ESP:updatePlayerCache()
+    self:cleanupStalePlayers()
+    local playersToDraw = {}
+    local cachedProperties = self.State.CachedProperties
+    local settings = self.Settings.ESP
+    local maxDistEnabled = settings.MaxDistance.Enabled
+    local maxDistValue = settings.MaxDistance.Value
+    local cameraPos = Camera.CFrame.Position
+
+    for _, p in ipairs(self.Utilities:getPlayers()) do
+        if self.Utilities:isValidPlayer(p) and self.Utilities:isEnemy(p) then
+            local torso, head = self.Utilities:getBodyPart(p, "Torso"), self.Utilities:getBodyPart(p, "Head")
+            if torso and head then
+                local dist = (head.Position - cameraPos).Magnitude
+                if not maxDistEnabled or dist <= maxDistValue then
+                    self.Utilities:cacheObject(p)
+                    table.insert(playersToDraw, p)
+                    local gui = head:FindFirstChildOfClass("BillboardGui")
+                    local label = gui and gui:FindFirstChildOfClass("TextLabel")
+                    if gui and label then
+                        cachedProperties[p] = { Name = label.Text }
+                    end
+                else
+                    self.Utilities:uncacheObject(p)
+                    cachedProperties[p] = nil
+                end
+            else
+                self.Utilities:uncacheObject(p)
+                cachedProperties[p] = nil
+            end
+        end
+    end
+    self.State.PlayersToDraw = playersToDraw
+end
+
+function ESP:renderESP()
+    local camPos = Camera.CFrame.Position
+    local viewSize = Camera.ViewportSize
+    local center = Vector2.new(viewSize.X / 2, viewSize.Y)
+    local fovRad = self.Settings.FOV.OutlineCircle.Radius
+    local useFOV = self.Settings.ESP.UseFOV
+    local cacheTable = self.State.Storage.ESPCache
+    local playersToDraw = self.State.PlayersToDraw
+    local cachedProperties = self.State.CachedProperties
+
+    for i = 1, #playersToDraw do
+        local p = playersToDraw[i]
+        if not self.Utilities:isValidPlayer(p) then
+            self.Utilities:uncacheObject(p)
+            cachedProperties[p] = nil
+        else
+            local cache = cacheTable[p] or (self.Utilities:cacheObject(p) and cacheTable[p])
+            local torso, head = self.Utilities:getBodyPart(p, "Torso"), self.Utilities:getBodyPart(p, "Head")
+            if not torso or not head then
+                for _, e in pairs(cache) do
+                    e.Visible = false
+                end
+            else
+                local torsoPos, torsoOn = Camera:WorldToViewportPoint(torso.Position)
+                local headPos, headOn = Camera:WorldToViewportPoint(head.Position)
+                if not torsoOn then
+                    for _, e in pairs(cache) do
+                        e.Visible = false
+                    end
+                else
+                    local distCam = (torso.Position - camPos).Magnitude
+                    local screenPos = Vector2.new(torsoPos.X, torsoPos.Y)
+                    local distCenter = (screenPos - center).Magnitude
+                    if useFOV and distCenter > fovRad then
+                        for _, e in pairs(cache) do
+                            e.Visible = false
+                        end
+                    else
+                        local scale = 1000 / distCam * 80 / Camera.FieldOfView
+                        local boxW, boxH = math.floor(3 * scale), math.floor(4 * scale)
+                        local boxPos = Vector2.new(torsoPos.X - boxW / 2, torsoPos.Y - boxH / 2)
+                        local vis = self.Utilities:isVisible(head, self.Settings.ESP.VisibilityCheck)
+
+                        if self.Settings.ESP.Features.Box.Enabled then
+                            local smoothFactor = 0.25
+                            local targetPos = boxPos
+                            local targetSize = Vector2.new(boxW, boxH)
+
+                            cache.BoxSquare.Position = cache.BoxSquare.Position:Lerp(targetPos, smoothFactor)
+                            cache.BoxSquare.Size = cache.BoxSquare.Size:Lerp(targetSize, smoothFactor)
+
+                            local visibleColor = self.Settings.ESP.Features.Box.Color
+                            local hiddenColor = Color3.fromRGB(255, 60, 60)
+                            local finalColor = vis and visibleColor or hiddenColor
+
+                            local r = cache.BoxSquare.Color.R + (finalColor.R - cache.BoxSquare.Color.R) * smoothFactor
+                            local g = cache.BoxSquare.Color.G + (finalColor.G - cache.BoxSquare.Color.G) * smoothFactor
+                            local b = cache.BoxSquare.Color.B + (finalColor.B - cache.BoxSquare.Color.B) * smoothFactor
+                            cache.BoxSquare.Color = Color3.new(r, g, b)
+
+                            cache.BoxSquare.Visible = true
+                            cache.BoxSquare.Filled = false
+                            cache.BoxSquare.Thickness = 1.5
+
+                            cache.BoxOutline.Visible = true
+                            cache.BoxOutline.Color = Color3.fromRGB(10, 10, 10)
+                            cache.BoxOutline.Transparency = 0.8
+                            cache.BoxOutline.Position = Vector2.new(cache.BoxSquare.Position.X - 1, cache.BoxSquare.Position.Y - 1)
+                            cache.BoxOutline.Size = Vector2.new(cache.BoxSquare.Size.X + 2, cache.BoxSquare.Size.Y + 2)
+
+                            if self.Settings.ESP.Features.Box.Style == "Corner" then
+                                local cornerSize = math.floor(boxW * 0.25)
+                                local cornerThickness = 1.5
+                                local x, y, w, h = cache.BoxSquare.Position.X, cache.BoxSquare.Position.Y, cache.BoxSquare.Size.X, cache.BoxSquare.Size.Y
+                                local cx, cy = x + w, y + h
+
+                                local function drawCorner(line, fromX, fromY, toX, toY)
+                                    line.Visible = true
+                                    line.From = Vector2.new(fromX, fromY)
+                                    line.To = Vector2.new(toX, toY)
+                                    line.Color = cache.BoxSquare.Color
+                                    line.Thickness = cornerThickness
+                                end
+
+                                drawCorner(cache.CornerTL1, x, y, x + cornerSize, y)
+                                drawCorner(cache.CornerTL2, x, y, x, y + cornerSize)
+                                drawCorner(cache.CornerTR1, cx, y, cx - cornerSize, y)
+                                drawCorner(cache.CornerTR2, cx, y, cx, y + cornerSize)
+                                drawCorner(cache.CornerBL1, x, cy, x + cornerSize, cy)
+                                drawCorner(cache.CornerBL2, x, cy, x, cy - cornerSize)
+                                drawCorner(cache.CornerBR1, cx, cy, cx - cornerSize, cy)
+                                drawCorner(cache.CornerBR2, cx, cy, cx, cy - cornerSize)
+                            end
+                        else
+                            cache.BoxSquare.Visible = false
+                            cache.BoxOutline.Visible = false
+                        end
+
+                        if self.Settings.ESP.Features.Tracer.Enabled then
+                            cache.TracerLine.Visible = true
+                            cache.TracerLine.Color = vis and self.Settings.ESP.Features.Tracer.Color or Color3.fromRGB(255, 0, 0)
+                            cache.TracerLine.From = Vector2.new(viewSize.X / 2, viewSize.Y)
+                            cache.TracerLine.To = screenPos
+                        else
+                            cache.TracerLine.Visible = false
+                        end
+
+                        if self.Settings.ESP.Features.Name.Enabled and cachedProperties[p] then
+                            cache.NameLabel.Visible = true
+                            cache.NameLabel.Text = cachedProperties[p].Name
+                            cache.NameLabel.Color = self.Settings.ESP.Features.Name.Color
+                            cache.NameLabel.Size = math.max(12, math.min(16, scale * 2.5))
+                            cache.NameLabel.Center = true
+                            cache.NameLabel.Position = Vector2.new(boxPos.X + (boxW / 2), boxPos.Y - 15)
+                            cache.NameLabel.Outline = true
+                        else
+                            cache.NameLabel.Visible = false
+                        end
+
+                        if self.Settings.ESP.Features.DistanceText.Enabled then
+                            cache.DistanceLabel.Visible = true
+                            cache.DistanceLabel.Text = math.floor(distCam) .. " studs"
+                            cache.DistanceLabel.Color = self.Settings.ESP.Features.DistanceText.Color
+                            cache.DistanceLabel.Size = math.max(14, math.min(18, scale * 2.5))
+                            cache.DistanceLabel.Position = Vector2.new(boxPos.X + (boxW / 2), boxPos.Y + boxH + 5)
+                            cache.DistanceLabel.Outline = true
+                        else
+                            cache.DistanceLabel.Visible = false
+                        end
+
+                        if self.Settings.ESP.Features.HeadDot.Enabled and headOn then
+                            cache.HeadDot.Visible = true
+                            cache.HeadDot.Color = self.Settings.ESP.Features.HeadDot.Color
+                            cache.HeadDot.Radius = boxH / 20
+                            cache.HeadDot.Position = Vector2.new(headPos.X, headPos.Y)
+                        else
+                            cache.HeadDot.Visible = false
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+function ESP:Cleanup()
+    if self.State.PlayerCacheUpdate then
+        self.State.PlayerCacheUpdate:Disconnect()
+    end
+    if self.State.ESPLoop then
+        self.State.ESPLoop:Disconnect()
+    end
+    local cache = self.State.Storage.ESPCache
+    for i = 1, #cache do
+        self.Utilities:uncacheObject(cache[i])
+    end
+    self.State.PlayersToDraw = {}
+    self.State.CachedProperties = {}
+end
+
+return ESP
